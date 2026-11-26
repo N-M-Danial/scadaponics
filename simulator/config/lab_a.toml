@@ -1,0 +1,110 @@
+# Illustrative lab configuration for a six-plant DWC kangkung simulator.
+# These values are plausible starting points, not validated horticultural data.
+
+[device]
+device_id = "esp32-lab-a"
+schema_version = 1
+
+[mqtt]
+host = "localhost"
+port = 1883
+keepalive_seconds = 30
+client_id = "esp32-lab-a-sim"
+topic_prefix = "scadaponics/lab_a/"
+
+[simulation]
+# 20 simulated seconds per real second.
+speed = 20.0
+step_seconds = 1.0
+seed = 42
+sensor_publish_interval_s = 2.0
+plants_publish_interval_s = 10.0
+reservoir_publish_interval_s = 10.0
+actuators_publish_interval_s = 5.0
+device_publish_interval_s = 15.0
+
+[environment]
+ambient_temperature_c = 25.5
+ambient_humidity_pct = 65.0
+lamp_air_heat_c = 2.0
+lamp_humidity_drop_pct = 5.0
+air_temperature_tau_s = 600.0
+water_temperature_tau_s = 7200.0
+
+[reservoir]
+# The physical description mentions 3 L; this lab configuration uses 5 L.
+initial_volume_l = 5.0
+initial_ph = 6.3
+initial_ec_ms_cm = 1.2
+initial_water_temperature_c = 26.0
+initial_dissolved_oxygen_mg_l = 6.5
+initial_nutrient_availability_pct = 70.0
+low_water_threshold_l = 1.0
+min_ph = 4.0
+max_ph = 9.0
+min_ec_ms_cm = 0.05
+max_ec_ms_cm = 5.0
+do_aeration_tau_s = 900.0
+do_no_aeration_tau_s = 7200.0
+do_off_target_mg_l = 2.0
+
+[plants]
+count = 6
+initial_age_days = 7.0
+initial_height_cm = 12.0
+initial_leaves = 6.0
+initial_biomass_g = 8.0
+initial_health = 90.0
+max_height_cm = 60.0
+max_leaves = 80.0
+max_biomass_g = 120.0
+height_growth_cm_per_day = 2.5
+leaf_growth_per_day = 1.2
+biomass_growth_g_per_day = 3.0
+water_uptake_l_per_plant_day = 0.12
+nutrient_ec_uptake_per_plant_day = 0.05
+nutrient_availability_uptake_pct_per_plant_day = 1.5
+ph_drift_per_plant_day = -0.004
+temperature_optimum_c = 27.0
+temperature_tolerance_c = 8.0
+ph_optimum = 6.3
+ph_tolerance = 1.0
+dark_growth_factor = 0.3
+individual_variation = 0.12
+health_tau_s = 21600.0
+
+[sensors]
+# Internal EC is mS/cm. Measured TDS (ppm) = EC x this factor.
+tds_conversion_factor = 500.0
+air_temperature_noise_c = 0.15
+air_temperature_offset_c = 0.0
+humidity_noise_pct = 1.0
+humidity_offset_pct = 0.0
+light_noise_pct = 1.5
+light_offset_pct = 0.0
+light_on_pct = 85.0
+light_off_pct = 2.0
+ph_noise = 0.02
+ph_offset = 0.0
+tds_noise_ppm = 8.0
+tds_offset_ppm = 0.0
+water_temperature_noise_c = 0.08
+water_temperature_offset_c = 0.0
+
+[actuators]
+light_on = false
+aeration_on = true
+max_dose_duration_s = 300.0
+nutrient_a_flow_ml_min = 60.0
+nutrient_b_flow_ml_min = 60.0
+ph_up_flow_ml_min = 60.0
+ph_down_flow_ml_min = 60.0
+
+[dosing]
+# Approximate, illustrative effects. No detailed chemistry is modelled.
+nutrient_a_ec_per_ml = 0.02
+nutrient_b_ec_per_ml = 0.02
+nutrient_a_availability_per_ml = 0.5
+nutrient_b_availability_per_ml = 0.5
+ph_up_per_ml = 0.01
+ph_down_per_ml = 0.01

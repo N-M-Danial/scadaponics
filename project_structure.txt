@@ -1,0 +1,513 @@
+================================================================================
+SCADAPONICS - PROJECT STATE HANDOVER
+================================================================================
+Generated : 2026-11-26 23:25 +08:00
+Workspace : C:\Users\LENOVO X1 CARBON\Documents\Scadaponics
+Purpose   : State snapshot to hand the running project to another AI.
+Note      : Offsets, counters, PIDs and health values change continuously.
+            Re-verify Docker state before relying on any number in this file.
+Encoding  : ASCII only (avoids Windows terminal/encoding issues).
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+Scadaponics is a local Windows development stack for hydroponic (DWC kangkung)
+telemetry and SCADA. It runs 12 Docker Compose services under the Compose
+project "scadaponics", including Spark 3.5.7 master/worker and a Structured
+Streaming job that archives Kafka topics to Iceberg tables in MinIO.
+
+Live path:   ESP32 simulator (host) -> Mosquitto -> mqtt-kafka -> Kafka raw
+             -> kafka-processing -> Kafka processed (or DLQ)
+             -> scada-api (in-memory) -> static SCADA frontend (REST + WebSocket)
+
+Analytics:   Kafka raw / processed / dlq -> Spark Structured Streaming
+             -> Iceberg scadaponics.bronze.telemetry_raw / _processed / _dlq
+             -> Parquet + Iceberg metadata in MinIO bucket scadaponics-lakehouse
+             -> tables registered in Hive metastore (PostgreSQL backend)
+
+State at snapshot:
+- All 12 containers Up. Healthy: scada-api, minio, hive-metastore-db.
+- Simulator running on the host as PID 25152.
+- scada-api /health = "ok"; Kafka connected; last message age < 1 s.
+- Kafka consumers at lag 0 (scada-api transiently 1).
+- Spark app "Scadaponics-Kafka-to-Iceberg" RUNNING; 3 streams active.
+- Iceberg bronze tables exist and are receiving data.
+- SCADA frontend is NOT currently served (port 5173 closed).
+- No git repository, no CI, no automated tests beyond the simulator self-test
+  and the scada-api container healthcheck.
+
+IMPORTANT: README.md, docs/migration.md and services/README.md are STALE. They
+describe 9 services and say Spark is optional/not running. That is no longer
+true. This file is the authoritative current-state description.
+
+--------------------------------------------------------------------------------
+2. HOST ENVIRONMENT
+--------------------------------------------------------------------------------
+OS             : Microsoft Windows 11 (NT 10.0.22631.0), timezone +08:00
+Docker Engine  : 29.9.3 (Docker Desktop backend)
+Docker Compose : 5.7.1
+Python (host)  : 3.15.2 at C:\Python315\python.exe
+paho-mqtt      : 2.2.0 (user site-packages)
+Workspace      : C:\Users\LENOVO X1 CARBON\Documents\Scadaponics
+Shell          : Windows PowerShell (paths contain spaces; quote them)
+Notes          : No WSL required. Bind mounts come from Windows; in-container
+                 ownership may appear as root even for Windows-edited files.
+
+--------------------------------------------------------------------------------
+3. TOP-LEVEL LAYOUT
+--------------------------------------------------------------------------------
+Scadaponics\
+|-- infrastructure\   Compose definition, env files, Spark defaults
+|-- services\         one folder per Docker service + optional analytics
+|-- simulator\        ESP32 DWC hydroponics simulator (host process)
+|-- scada\            SCADA web frontend (static HTML/CSS/JS)
+|-- shared\           reserved; configs\ and schemas\ are empty
+|-- docs\             migration/architecture documentation
+|-- README.md         project overview (OUTDATED: says 9 services)
+|-- .gitignore        ignores secrets, runtime data and caches
+|-- project_structure.txt  this handover
+
+There is no streaming\ or analytics\ directory; both were migrated into
+services\ (see section 16).
+
+--------------------------------------------------------------------------------
+4. FILE INVENTORY (excluding runtime/data directories)
+--------------------------------------------------------------------------------
+infrastructure\compose.yaml 6898 B (12 services) | compose.yaml.backup 4515 B
+  (OLD 9-service copy) | .env 225 B (secrets, not committed) | .env.example
+  333 B | spark-defaults.conf 743 B
+docs\migration.md 2375 B | README.md 4453 B (stale) | .gitignore 315 B
+services\README.md 1187 B (stale)
+services\kafka\kafka-runtime.properties 701 B (legacy native config)
+services\kafka-processing\kafka-processing.py 19498 B | .py.bak 2361 B (stale)
+  | Dockerfile 186 B | requirements.txt 14 B (kafka-python)
+services\mqtt-kafka\mqtt-kafka.py 4786 B | Dockerfile 174 B |
+  requirements.txt 24 B (paho-mqtt, kafka-python)
+services\scada-api\fastapi_server.py 24279 B | Dockerfile 569 B |
+  requirements.txt 39 B | .dockerignore 106 B
+services\mosquitto\config\mosquitto.conf 230 B
+services\hive-metastore\conf\core-site.xml 800 B | lib\postgres.jar 1087908 B
+services\spark\Dockerfile 1155 B | streaming\kafka_to_iceberg.py 2662 B |
+  dependency_check.py 584 B
+scada\html\index.html 6876 B | css\styles.css 9062 B | js\app.js 24657 B
+simulator\sim\esp32_sim.py 35785 B | config\lab_a.toml 2723 B |
+  mqtt\mosquitto.conf 136 B | requirements.txt 18 B | README.md 12202 B
+
+Empty/placeholder dirs: services\airflow, services\dbt (empty, not Compose
+services); services\kafka-ui, services\minio, services\hive-metastore-db (no
+source files); shared\configs, shared\schemas (empty).
+
+Runtime data outside the file inventory:
+- services\kafka\kafka-data      legacy native Kafka log dir (~0.3 MB)
+- services\kafka\.tools          Kafka 3.9.2 CLI (~122.5 MB)
+- services\mosquitto\data, \log  mosquitto.db + ~10 MB mosquitto.log
+
+--------------------------------------------------------------------------------
+5. DOCKER COMPOSE
+--------------------------------------------------------------------------------
+File: infrastructure\compose.yaml | project: scadaponics | network:
+scadaponics_default (bridge) | volume prefix: scadaponics_ | run with
+-f infrastructure/compose.yaml from any directory.
+
+SERVICE            CONTAINER                    IMAGE / BUILD                 HOST PORTS          RESTART
+kafka              scadaponics-kafka            apache/kafka:3.9.2            9092                no
+kafka-ui           scadaponics-kafka-ui         provectuslabs/kafka-ui:latest 8080                no
+mosquitto          scadaponics-mosquitto        eclipse-mosquitto:2           127.0.0.1:1883      unless-stopped
+mqtt-kafka         scadaponics-mqtt-kafka       build services/mqtt-kafka     internal            unless-stopped
+kafka-processing   scadaponics-kafka-processing build services/kafka-processing internal           unless-stopped
+scada-api          scadaponics-scada-api        build services/scada-api      8000                unless-stopped
+minio              scadaponics-minio            pgsty/silo:RELEASE.2026-11-12 127.0.0.1:9000,9001  unless-stopped
+hive-metastore-db  scadaponics-hive-metastore-db postgres:17                  internal            unless-stopped
+hive-metastore     scadaponics-hive-metastore   apache/hive:4.0.0             9083                unless-stopped
+spark-master       scadaponics-spark-master     scadaponics-spark:3.5.7       8081 -> 8080        unless-stopped
+spark-worker       scadaponics-spark-worker     scadaponics-spark:3.5.7       8082 -> 8081        unless-stopped
+spark-streaming    scadaponics-spark-streaming  scadaponics-spark:3.5.7       none                unless-stopped
+
+depends_on: kafka-ui, kafka-processing, scada-api -> kafka; mqtt-kafka ->
+kafka, mosquitto; hive-metastore -> hive-metastore-db (service_healthy);
+spark-worker -> spark-master; spark-streaming -> kafka, spark-master,
+spark-worker, hive-metastore, minio.
+Notes: kafka and kafka-ui have restart=no (do not survive a Docker restart
+unattended). Spark master UI is host 8081; worker UI host 8082; spark-streaming
+has no published port (driver UI 4040 inside container). compose.yaml.backup is
+an older 9-service file; do not use it to start the current stack.
+
+--------------------------------------------------------------------------------
+6. SERVICE DETAILS
+--------------------------------------------------------------------------------
+6.1 Kafka
+- Single-node KRaft combined broker/controller, node id 1; cluster ID
+  4L6g3nShT-eMCtK--X86sw.
+- PLAINTEXT :19092 (containers), CONTROLLER :9093, PLAINTEXT_HOST :9092 (host).
+- Advertised: kafka:19092 for containers, localhost:9092 for the host.
+- Log dir /tmp/kraft-combined-logs -> volume scadaponics_kafka-data.
+- Default 3 partitions, replication factor 1, min ISR 1.
+- Host access: localhost:9092 only; do not use 19092 from the host.
+
+6.2 Kafka UI
+- provectuslabs/kafka-ui:latest at http://localhost:8080 (HTTP 200).
+- Cluster name "scadaponics", bootstrap kafka:19092; DYNAMIC_CONFIG_ENABLED=true.
+- "latest" is unpinned.
+
+6.3 Mosquitto
+- eclipse-mosquitto:2, host binding 127.0.0.1:1883 only.
+- Bind mounts services\mosquitto\config, data, log.
+- listener 1883 0.0.0.0, allow_anonymous true, persistence true, log_type all.
+- No authentication, no TLS. Local development only.
+
+6.4 mqtt-kafka bridge
+- Subscribes scadaponics/lab_a/# (QoS 1); adds topic and received_at.
+- Publishes to scadaponics.telemetry.raw keyed by device_id.
+- Consumer client id scadaponics-mqtt-consumer; logs "Kafka delivered: ...".
+- No independent retry queue.
+
+6.5 kafka-processing
+- Consumes raw in group scadaponics-kafka-processing; manual offset commit.
+- Validates envelope: device_id, timestamp, sequence, schema_version, topic,
+  received_at; schema_version must be 1.
+- Classifies by topic suffix: /telemetry/sensors -> sensors, /telemetry/plants
+  -> plants, /telemetry/reservoir -> reservoir, /status/actuators -> actuators,
+  /status/device -> device, /commands/ack -> command_ack.
+- Valid -> processed (adds event_type); invalid -> DLQ with error + source
+  metadata. DLQ currently has 2 messages from earlier invalid test events.
+
+6.6 scada-api
+- FastAPI, python:3.12-slim, uid 10001, 0.0.0.0:8000.
+- Consumes processed in group scadaponics-scada-api; AUTO_OFFSET_RESET=latest,
+  so a restart skips events produced while down.
+- Memory only: HISTORY_SIZE=600 per device/type, RECENT_EVENTS_SIZE=500.
+  No database; history resets on restart. CORS_ORIGINS="*".
+- Routes: GET /, GET /health, GET /api/v1/devices, GET /api/v1/events/recent,
+  GET /api/v1/devices/{id}, /latest/{event_type}, /history/{event_type}?limit=,
+  WS /ws/telemetry, GET /docs.
+- Allowed types: sensors, plants, reservoir, actuators, device, command_ack.
+- Health: degraded (Kafka down), waiting (no message), stale (>15 s),
+  ok (live). WS queue 256; heartbeat 20 s; healthcheck every 30 s.
+
+6.7 MinIO / object storage
+- Image pgsty/silo:RELEASE.2026-11-12T00-00-00Z (MinIO-compatible, NOT official
+  minio/minio). server /data --console-address ":9001".
+- Host 127.0.0.1:9000 (API), 127.0.0.1:9001 (console); volume
+  scadaponics_minio-data (~55 MB at snapshot).
+- Bucket scadaponics-lakehouse exists and holds the Iceberg warehouse.
+- Healthcheck "silo healthcheck ready"; healthy. Credentials in .env.
+
+6.8 Hive metastore
+- apache/hive:4.0.0; service "metastore"; thrift 9083.
+- PostgreSQL 17 backend, DB metastore_db, user hive; volume
+  scadaponics_hive-metastore-db-data (~69 MB).
+- postgres.jar and core-site.xml bind-mounted read-only.
+- 4 user tables: bronze.telemetry_raw / _processed / _dlq and
+  test.telemetry_test (leftover connectivity test). Used by Spark as the
+  Iceberg catalog; scada-api does not query Hive.
+
+6.9 Spark analytics stack
+- Image scadaponics-spark:3.5.7 built from apache/spark:3.5.7-java17 (~2.34 GB).
+  Dockerfile ADD-downloads: iceberg-spark-runtime-3.5_2.12 1.12.0,
+  iceberg-aws-bundle 1.12.0, spark-sql-kafka-0-10_2.12 3.5.7,
+  spark-token-provider-kafka-0-10_2.12 3.5.7, kafka-clients 3.4.1,
+  commons-pool2 2.11.1.
+- spark-master: Master, 7077, WebUI 8080 (host 8081). spark-worker: 2 cores,
+  2 GB, WebUI 8081 (host 8082). spark-streaming: spark-submit with
+  --master spark://spark-master:7077 --deploy-mode client, 1 core / 1 GB
+  executor; driver runs in the container.
+- spark-defaults.conf: catalog "scadaponics" = Iceberg SparkCatalog type hive,
+  URI thrift://hive-metastore:9083, warehouse
+  s3a://scadaponics-lakehouse/warehouse, S3FileIO against http://minio:9000
+  (path-style). SECURITY: plaintext MinIO access/secret keys are in this file.
+- Current app: app-20261126145853-0016 "Scadaponics-Kafka-to-Iceberg",
+  RUNNING since 14:58:53 UTC after several earlier retries (14:48-14:50).
+- Reads all 3 topics with startingOffsets=earliest, failOnDataLoss=true,
+  trigger 10 s, append mode. Stored columns: kafka_topic, kafka_partition,
+  kafka_offset, kafka_timestamp, kafka_key, payload, ingested_at.
+- Checkpoints in /opt/scadaponics/checkpoints/{telemetry_raw,
+  telemetry_processed, telemetry_dlq} -> volume scadaponics_spark-checkpoints.
+  At snapshot raw/processed had 101 committed batches each; dlq had 1.
+- Logs show only expected warnings: "batch is falling behind" (10 s trigger)
+  and unused Kafka consumer configs. No repeating error at snapshot.
+
+6.10 SCADA frontend
+- Static SPA, no build step/framework: scada\html\index.html, css\styles.css,
+  js\app.js.
+- API http://localhost:8000 and WS ws://localhost:8000/ws/telemetry are
+  hardcoded in app.js line 3. Stale threshold 15 s; trends 5 min.
+- index.html uses ../css and ../js, so scada\ must be the web root.
+- Serve: python -m http.server 5173 --directory scada, then open
+  http://localhost:5173/html/index.html. NOT running at snapshot.
+- Panels: process SVG (tank/plants/light/dosing/aeration), sensors, trends,
+  reservoir, actuators, alarms, plants, event log (last 100).
+- Alarms: low water (critical), pH outside 5.5-6.8, EC outside 0.8-2.0,
+  water temp outside 18-28 C, DO below 5 mg/L, stale >15 s, API/WS unreachable.
+- Actuator toggles are visual-only; UI does not publish MQTT commands.
+
+--------------------------------------------------------------------------------
+7. DATA FLOW
+--------------------------------------------------------------------------------
+Host simulator (MQTT publish)
+  -> Mosquitto 127.0.0.1:1883
+  -> mqtt-kafka (scadaponics/lab_a/#)
+  -> Kafka scadaponics.telemetry.raw
+       -> kafka-processing -> processed (valid) / dlq (invalid)
+       -> Spark -> Iceberg bronze.telemetry_raw
+  processed -> scada-api (memory, REST+WS) -> frontend
+  processed -> Spark -> Iceberg bronze.telemetry_processed
+  dlq       -> Spark -> Iceberg bronze.telemetry_dlq
+
+Spark consumes raw and processed independently, so the same logical event
+appears in both bronze tables (intentional bronze archiving). MinIO/Hive/Spark
+are analytics-only; scada-api never reads Iceberg.
+
+--------------------------------------------------------------------------------
+8. MQTT CONTRACT
+--------------------------------------------------------------------------------
+Broker: localhost:1883 | prefix: scadaponics/lab_a/ | device: esp32-lab-a
+Client id: esp32-lab-a-sim | QoS: telemetry 0, command subscription 1
+
+Topics / intervals (simulated time, 20x speed):
+  telemetry/sensors      2 s   air temp/humidity, light, pH, TDS, water temp,
+                               low_water, tds factor
+  telemetry/plants      10 s   six plant records
+  telemetry/reservoir   10 s   volume, pH, EC, TDS, water temp, DO, nutrient
+                               availability, low-water state
+  status/actuators       5 s   grow light, aeration, dosing pumps
+  status/device         15 s   uptime, simulated time, speed, MQTT state
+  commands/ack          on ack acknowledgement or rejection
+
+Commands (JSON): commands/light {"action":"on"|"off"}; commands/nutrient_a,
+nutrient_b, ph_up, ph_down {"action":"activate","duration_seconds":N}.
+Constraints: 0 < duration <= 300; pH UP/DOWN mutually exclusive; repeated
+activation of an active pump is rejected.
+All messages include device_id, ISO-8601 UTC timestamp, monotonic sequence and
+schema_version=1.
+
+--------------------------------------------------------------------------------
+9. KAFKA STATE (snapshot ~2026-11-26 23:24 +08:00)
+--------------------------------------------------------------------------------
+Topics (3 partitions, RF 1): scadaponics.telemetry.raw, .processed, .dlq,
+plus __consumer_offsets (50 partitions, compacted).
+Log-end offsets: raw p0 38133, p1 0, p2 0 | processed p0 28520, p1/p2 0 |
+dlq p0 2, p1/p2 0.
+Consumer groups:
+  scadaponics-kafka-processing -> raw, active, lag 0.
+  scadaponics-scada-api        -> processed, active, lag 0-1.
+Spark does NOT use a consumer group; progress lives in its checkpoint volume.
+Messages are keyed by device_id; only partition 0 is used (one device).
+
+--------------------------------------------------------------------------------
+10. ICEBERG LAKEHOUSE STATE
+--------------------------------------------------------------------------------
+Bucket: scadaponics-lakehouse | warehouse s3a://scadaponics-lakehouse/warehouse
+Databases: bronze (live), test (leftover) | tables: bronze.telemetry_raw,
+bronze.telemetry_processed, bronze.telemetry_dlq, test.telemetry_test.
+On-disk at snapshot: telemetry_raw ~30 MB (181 parquet files, growing),
+telemetry_processed ~30 MB (181 parquet files, growing), telemetry_dlq ~60 KB
+(2 messages), test.db small. Each table has Iceberg data/ and metadata/
+(metadata JSON, avro manifests, snapshots), written about every 10 s.
+Hive metastore has the 4 matching tables. Inspect with Spark SQL using the
+scadaponics catalog, not through scada-api.
+
+--------------------------------------------------------------------------------
+11. PERSISTENCE AND DATA LOCATIONS
+--------------------------------------------------------------------------------
+Named volumes (sizes at snapshot):
+  scadaponics_kafka-data             1.314 GB  Kafka log dir
+  scadaponics_minio-data             55.08 MB  MinIO /data (Iceberg warehouse)
+  scadaponics_hive-metastore-db-data 68.62 MB  PostgreSQL data
+  scadaponics_spark-checkpoints      167 kB    Spark streaming checkpoints
+
+Bind mounts: services\mosquitto\config|data|log -> /mosquitto/...;
+services\hive-metastore\lib\postgres.jar -> /opt/hive/lib/postgres.jar (ro);
+services\hive-metastore\conf\core-site.xml -> Hadoop conf (ro);
+infrastructure\spark-defaults.conf -> /opt/spark/conf/spark-defaults.conf (ro).
+
+Legacy/rollback data (old Compose project "kafka"): kafka_kafka-data 44.74 MB,
+kafka_minio-data 24.8 kB, kafka_hive-metastore-db-data 51.65 MB; images
+kafka-scada-api:latest, kafka-kafka-processing:latest, kafka-mqtt-kafka:latest.
+Also present: apache/spark:4.1.4-scala2.13-java17-python3-ubuntu (~2.14 GB),
+likely experimental; not used by Compose.
+Legacy local dirs not used by Compose: services\kafka\kafka-data,
+services\kafka\kafka-runtime.properties, services\kafka\.tools.
+Docker disk at snapshot: images 9.5 GB (2.2 GB reclaimable), build cache
+8.4 GB (5.8 GB reclaimable), local volumes 1.53 GB.
+
+--------------------------------------------------------------------------------
+12. CONFIGURATION AND SECRETS
+--------------------------------------------------------------------------------
+infrastructure\.env is the only secret file (git-ignored). Keys:
+MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, HMS_DB_USER (=hive), HMS_DB_PASSWORD,
+HMS_DB_NAME (=metastore_db). Compose fails fast if a key is missing.
+
+scada-api environment: KAFKA_BOOTSTRAP_SERVERS=kafka:19092,
+PROCESSED_TOPIC=scadaponics.telemetry.processed,
+CONSUMER_GROUP=scadaponics-scada-api, AUTO_OFFSET_RESET=latest,
+HISTORY_SIZE=600, RECENT_EVENTS_SIZE=500, CORS_ORIGINS=*, LOG_LEVEL=INFO.
+
+Spark/Iceberg config: catalog type hive, URI thrift://hive-metastore:9083,
+warehouse s3a://scadaponics-lakehouse/warehouse, S3 endpoint
+http://minio:9000, path-style access. S3 credentials are plaintext in
+spark-defaults.conf (see 6.9).
+
+Security: no authentication, TLS, rate limiting or authorization anywhere.
+Mosquitto and MinIO are loopback-only, and spark-streaming publishes no port,
+but Kafka (9092), Kafka UI (8080), scada-api (8000), hive-metastore (9083) and
+the Spark master/worker UIs (8081, 8082) bind all interfaces. Treat the stack
+as local-only development.
+
+--------------------------------------------------------------------------------
+13. CURRENT RUNTIME STATE (snapshot 2026-11-26 23:25 +08:00)
+--------------------------------------------------------------------------------
+Compose 12/12 Up: hive-metastore ~1 h; hive-metastore-db ~2 h (healthy);
+kafka, kafka-processing, kafka-ui, mosquitto, mqtt-kafka, scada-api (healthy),
+minio (healthy) ~2 h; spark-master and spark-worker ~48 min;
+spark-streaming ~25 min (restarts=0).
+
+scada-api /health: status=ok, version=1.0.0, Kafka connected=true,
+last_error=null, last_message_age=0.49 s (stale after 15 s), events_seen=6205,
+invalid_events=0, devices=1, websocket_clients=1, uptime=8130 s.
+
+Simulator: PID 25152, Python 3.15.2, command
+"python sim/esp32_sim.py --config config/lab_a.toml", started 21:40:29 local.
+
+Kafka: offsets/consumers as in section 9, no meaningful lag.
+Spark: 1 active app, 1 worker ALIVE, 2 cores total, 1 core / 1 GB in use.
+MinIO: Iceberg warehouse present and growing. Hive: 4 tables.
+Kafka UI http://localhost:8080 (200); API docs http://localhost:8000/docs.
+Frontend not served (5173 closed); start manually.
+
+--------------------------------------------------------------------------------
+14. COMMON OPERATIONS
+--------------------------------------------------------------------------------
+Compose (from workspace root):
+  docker compose -f infrastructure/compose.yaml up -d
+  docker compose -f infrastructure/compose.yaml up -d --build
+  docker compose -f infrastructure/compose.yaml ps
+  docker compose -f infrastructure/compose.yaml logs -f scada-api
+  docker compose -f infrastructure/compose.yaml logs -f spark-streaming
+  docker compose -f infrastructure/compose.yaml down
+  docker compose -f infrastructure/compose.yaml build
+Validate: docker compose -f infrastructure/compose.yaml config --quiet;
+  config --services; Invoke-WebRequest http://localhost:8000/health
+  -UseBasicParsing; http://localhost:8080; http://localhost:8081/json/
+  (Spark master); http://localhost:9000/minio/health/live.
+
+Kafka (inside container, internal listener 19092):
+  docker exec scadaponics-kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server localhost:19092 --list
+  docker exec scadaponics-kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+    --bootstrap-server localhost:19092 --describe --all-groups
+  docker exec scadaponics-kafka /opt/kafka/bin/kafka-get-offsets.sh \
+    --bootstrap-server localhost:19092 --topic scadaponics.telemetry.raw
+  docker exec scadaponics-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server localhost:19092 --topic scadaponics.telemetry.raw \
+    --from-beginning --max-messages 5
+
+MQTT:
+  mosquitto_sub -h localhost -t "scadaponics/lab_a/#" -v
+  '{"action":"on"}' | mosquitto_pub -h localhost \
+    -t scadaponics/lab_a/commands/light -s
+
+Simulator (visible terminal, keep open):
+  cd simulator
+  python sim/esp32_sim.py --config config/lab_a.toml
+  # offline self-test:
+  python sim/esp32_sim.py --self-test --config config/lab_a.toml
+
+Frontend:
+  python -m http.server 5173 --directory scada
+  Start-Process http://localhost:5173/html/index.html
+
+Spark/Iceberg:
+  docker exec -it scadaponics-spark-master /opt/spark/bin/spark-sql \
+    --master spark://spark-master:7077
+  # then: SHOW TABLES IN scadaponics.bronze;
+  #       SELECT count(*) FROM scadaponics.bronze.telemetry_raw;
+  # (quoting may need escaping in PowerShell)
+
+Reset (DESTRUCTIVE: deletes Kafka, MinIO, Hive and Spark checkpoints):
+  docker compose -f infrastructure/compose.yaml down -v
+
+--------------------------------------------------------------------------------
+15. KNOWN CAVEATS AND PENDING ITEMS
+--------------------------------------------------------------------------------
+1. README.md, docs/migration.md and services/README.md are stale (9 services,
+   Spark described as optional). Update them for the 12-service Spark stack.
+2. spark-defaults.conf hardcodes plaintext MinIO credentials. Rotate and move
+   to .env/secret store before committing or sharing.
+3. Spark streaming restarted many times between 14:48-14:50 UTC (visible in
+   Spark master completed apps). Current instance is stable; watch logs after
+   Spark/Iceberg changes.
+4. Only one Spark worker (2 cores, 2 GB); spark-streaming uses 1 core/1 GB, so
+   additional jobs will queue or fail.
+5. Deleting the Spark checkpoint volume (or `down -v`) restarts from earliest
+   and can duplicate data already in Iceberg.
+6. test.telemetry_test / test.db are setup leftovers; decide whether to drop.
+7. Raw and processed Iceberg tables contain the same logical events; do not sum
+   them as unique counts.
+8. Simulator lifecycle is manual. Closing its terminal stops telemetry and
+   scada-api becomes stale.
+9. Kafka and kafka-ui have restart=no and do not survive host/Docker restarts
+   unattended.
+10. Images use floating tags (kafka-ui:latest, python:3.12-slim) and pip deps
+    are unpinned; builds are not reproducible without a lock file.
+11. MinIO uses pgsty/silo, not official minio/minio; do not assume official
+    MinIO CLI behaviour or image paths.
+12. scada-api is memory-only; restart clears history and AUTO_OFFSET_RESET
+    "latest" skips events produced while down.
+13. Frontend hardcodes localhost:8000 and ws://localhost:8000, and is not
+    currently served.
+14. UI actuator toggles are visual-only and do not publish MQTT commands.
+15. No auth, TLS, rate limiting or authorization anywhere.
+16. No git repo/history; initialise version control before further changes.
+17. services\airflow and services\dbt are empty placeholders; spark is now live.
+18. shared\configs and shared\schemas are empty.
+19. services\kafka\kafka-data, kafka-runtime.properties and .tools belong to a
+    previous native Kafka setup and are unused.
+20. kafka-processing.py.bak is a stale backup; verify before deleting.
+21. DLQ has 2 messages at snapshot; inspect before clearing.
+22. Old kafka_* volumes/images and apache/spark:4.1.4 consume disk; remove only
+    after a stable verification period.
+23. Windows paths contain spaces; quote them in scripts.
+24. This file is a point-in-time snapshot. Re-check compose ps, /health and
+    Kafka offsets before relying on runtime numbers.
+
+--------------------------------------------------------------------------------
+16. MIGRATION AND RECOVERY HISTORY (short)
+--------------------------------------------------------------------------------
+- Reorganised from streaming/, analytics/, scada/backend/ and scada/frontend/
+  into infrastructure/, services/, simulator/, scada/, shared/, docs/.
+- Compose identity changed to scadaponics; containers use scadaponics- prefix.
+- Data copied from kafka_kafka-data, kafka_minio-data and
+  kafka_hive-metastore-db-data into scadaponics_* volumes; topics, MinIO bucket
+  and Hive schema survived.
+- Simulator source was lost during the move and recovered byte-for-byte from
+  OpenCode's local session database. Original sizes: esp32_sim.py 35,785 B,
+  lab_a.toml 2,723 B, mosquitto.conf 136 B, requirements.txt 18 B, README.md
+  11,760 B (README later edited for paths).
+- Windows File Recovery found no recoverable files; temporary VHD removed.
+- docs\migration.md has the move table and rollback commands, but predates the
+  Spark addition.
+
+--------------------------------------------------------------------------------
+17. HANDOVER CHECKLIST
+--------------------------------------------------------------------------------
+[ ] Read this file, README.md and docs/migration.md (last two are stale for
+    Spark).
+[ ] Confirm Docker Desktop is running; compose ps shows 12 Up.
+[ ] Confirm infrastructure\.env exists with all five keys.
+[ ] Start the simulator from simulator\ and keep the terminal open.
+[ ] Check /health returns status=ok with a recent last_message_age.
+[ ] Check Kafka consumer groups have lag 0.
+[ ] Check Spark master http://localhost:8081/json/ shows one RUNNING app.
+[ ] Check spark-streaming logs for repeated errors.
+[ ] Verify Iceberg tables via Spark SQL and confirm row counts grow.
+[ ] Serve the frontend on 5173 and confirm live data and no unexpected alarms.
+[ ] Inspect the 2 DLQ messages; decide whether to clear them.
+[ ] Decide what to do with test.telemetry_test / test.db.
+[ ] Update README.md, docs/migration.md and services/README.md for Spark.
+[ ] Move/rotate the plaintext MinIO credentials in spark-defaults.conf.
+[ ] Initialise git and commit the working state before changes.
+[ ] Remove old kafka_* volumes/images and unused Spark image only after a
+    stable verification period.
+================================================================================
+END OF FILE
+================================================================================

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCADAPONICS</title>
+<link rel="stylesheet" href="../css/styles.css">
+<script defer src="../js/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>SCADAPONICS</h1>
+  <span class="sub">Hydroponics supervisory control</span>
+  <div class="hc"><span class="lbl">Device</span><select id="dev"></select></div>
+  <div class="hc"><span class="lbl">Link</span><span class="bdg" id="badge">OFFLINE</span></div>
+  <div class="hc"><span class="lbl">Alarms</span><span class="bdg ok" id="abadge">0</span></div>
+  <div class="hc"><span class="m" id="upd">LAST UPDATE —</span></div>
+  <div class="hc"><span class="m" id="sim">SIM —</span></div>
+  <div class="hc r"><span class="m" id="clock">—</span></div>
+</header>
+<main>
+  <section class="panel" id="p-tank">
+    <h2>Process overview — DWC hydroponic system</h2>
+    <div class="pb sv">
+      <svg id="tank" viewBox="0 0 520 630" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Schematic of the hydroponic system: grow light, net pots with plants, reservoir with water level, dosing and aeration">
+        <defs>
+          <pattern id="mesh" width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="4" height="4" fill="#dde1e5"/><path d="M0 0L4 4M4 0L0 4" stroke="#7d868f" stroke-width=".6"/>
+          </pattern>
+          <clipPath id="clipTank"><rect x="136" y="262" width="258" height="278"/></clipPath>
+        </defs>
+
+        <!-- grow light -->
+        <polygon id="beam" points="172,46 358,46 404,250 126,250"/>
+        <g id="rays">
+          <line x1="190" y1="46" x2="150" y2="250"/><line x1="227" y1="46" x2="208" y2="250"/>
+          <line x1="265" y1="46" x2="265" y2="250"/><line x1="303" y1="46" x2="322" y2="250"/>
+          <line x1="340" y1="46" x2="380" y2="250"/>
+        </g>
+        <line class="cable" x1="190" y1="0" x2="190" y2="22"/><line class="cable" x1="340" y1="0" x2="340" y2="22"/>
+        <rect id="fix" class="fix" x="160" y="22" width="210" height="18"/>
+        <rect id="lamp" class="lamp" x="168" y="40" width="194" height="6"/>
+        <text class="tg" x="10" y="28">GROW LIGHT</text>
+        <text id="lightst" class="tgv" x="10" y="43">—</text>
+
+        <!-- reservoir -->
+        <rect class="tin" x="136" y="262" width="258" height="278"/>
+        <g clip-path="url(#clipTank)">
+          <g id="wg"><rect class="water" x="136" y="0" width="258" height="300"/><line class="surf" x1="136" y1="0" x2="394" y2="0"/></g>
+          <g id="roots-g"></g>
+        </g>
+        <text class="tk" x="144" y="534">DWC RESERVOIR</text>
+        <text class="tk" x="282" y="537" text-anchor="end">AIRSTONE</text>
+        <rect class="stone" x="288" y="528" width="44" height="10"/>
+        <g id="bubbles">
+          <circle class="bub" cx="294" cy="524" r="2.5"/><circle class="bub" cx="303" cy="524" r="2"/>
+          <circle class="bub" cx="312" cy="524" r="2.5"/><circle class="bub" cx="321" cy="524" r="2"/>
+          <circle class="bub" cx="328" cy="524" r="2.5"/>
+        </g>
+        <rect class="wall" x="130" y="262" width="6" height="284"/>
+        <rect class="wall" x="394" y="262" width="6" height="284"/>
+        <rect class="wall" x="130" y="540" width="270" height="6"/>
+        <rect class="lid" x="124" y="250" width="282" height="12"/>
+
+        <!-- level scale, 0-5 L -->
+        <line class="sc" x1="404" y1="290" x2="404" y2="540"/>
+        <g class="sc">
+          <line x1="404" y1="290" x2="412" y2="290"/><line x1="404" y1="340" x2="412" y2="340"/>
+          <line x1="404" y1="390" x2="412" y2="390"/><line x1="404" y1="440" x2="412" y2="440"/>
+          <line x1="404" y1="490" x2="412" y2="490"/><line x1="404" y1="540" x2="412" y2="540"/>
+          <line x1="404" y1="315" x2="408" y2="315"/><line x1="404" y1="365" x2="408" y2="365"/>
+          <line x1="404" y1="415" x2="408" y2="415"/><line x1="404" y1="465" x2="408" y2="465"/>
+          <line x1="404" y1="515" x2="408" y2="515"/>
+        </g>
+        <text class="sct" x="416" y="293">5</text><text class="sct" x="416" y="343">4</text>
+        <text class="sct" x="416" y="393">3</text><text class="sct" x="416" y="443">2</text>
+        <text class="sct" x="416" y="493">1</text><text class="sct" x="416" y="543">0</text>
+        <text class="sct" x="404" y="282">L</text>
+        <line id="lowln" class="lowln" x1="404" y1="0" x2="420" y2="0" display="none"/>
+        <g id="lvl">
+          <polygon class="lvm" points="404,0 414,-5 414,5"/>
+          <line class="sc" x1="414" y1="0" x2="434" y2="0"/>
+          <rect id="lvlbox" class="rb" x="434" y="-9" width="56" height="18"/>
+          <text id="wlabel" class="rbv" x="462" y="4" text-anchor="middle">—</text>
+        </g>
+
+        <!-- dosing manifold, air line -->
+        <text class="tk" x="64" y="552">DOSING MANIFOLD</text>
+        <path id="dose" class="pipe" d="M356 556 H56 V232 H152 V300"/>
+        <polygon class="noz" points="148,298 156,298 152,306"/>
+        <path id="airln" class="pipe air" d="M456 566 V500 H310 V528"/>
+        <g id="skid"></g>
+
+        <!-- plants: net pots, stems, leaves -->
+        <g id="plants-g"></g>
+      </svg>
+    </div>
+  </section>
+
+  <div class="rt">
+    <section class="panel" id="p-sens"><h2>Sensors (measured)</h2><div class="pb"><div id="tiles"></div></div></section>
+    <section class="panel" id="p-trend"><h2>Trends (reservoir model) — last 5 min</h2><div class="pb"><div id="trends"></div></div></section>
+    <section class="panel" id="p-res"><h2>Reservoir</h2><div class="pb"><div id="rsv"></div></div></section>
+    <section class="panel" id="p-act"><h2><span>Actuators (toggle)</span><button id="ovr" type="button" style="display:none">Reset</button></h2>
+      <div class="pb"><table><thead><tr><th>Device</th><th>State</th><th>Rem s</th><th>mL/min</th></tr></thead><tbody id="act"></tbody></table></div>
+    </section>
+    <section class="panel" id="p-alarm"><h2><span>Alarms</span><span id="acount"></span></h2><div class="pb"><ul id="alarms"></ul></div></section>
+    <section class="panel" id="p-plants"><h2>Plants</h2>
+      <div class="pb"><table><thead><tr><th>ID</th><th>Age d</th><th>Ht cm</th><th>Leaves</th><th>Biomass g</th><th>Health %</th></tr></thead><tbody id="plants"></tbody></table></div>
+    </section>
+    <section class="panel" id="p-log"><h2>Event log (last 100)</h2>
+      <div class="pb"><table class="fixed"><colgroup><col style="width:78px"><col style="width:82px"><col style="width:40px"><col></colgroup>
+        <thead><tr><th>Time</th><th>Type</th><th>Seq</th><th>Summary</th></tr></thead><tbody id="log"></tbody></table></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>
