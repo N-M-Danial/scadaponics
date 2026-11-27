@@ -4,6 +4,7 @@ services:
   kafka:
     image: apache/kafka:3.9.2
     container_name: scadaponics-kafka
+    restart: unless-stopped
     hostname: kafka
     ports:
       - "9092:9092"
@@ -33,6 +34,7 @@ services:
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: scadaponics-kafka-ui
+    restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
@@ -180,9 +182,9 @@ services:
       - org.apache.spark.deploy.worker.Worker
       - spark://spark-master:7077
       - --cores
-      - "2"
+      - "4"
       - --memory
-      - 2g
+      - 4g
       - --webui-port
       - "8081"
     ports:
@@ -229,8 +231,89 @@ services:
       - /opt/scadaponics/app/kafka_to_iceberg.py
     restart: unless-stopped
 
+  spark-silver:
+    image: scadaponics-spark:3.5.7
+    container_name: scadaponics-spark-silver
+    hostname: spark-silver
+    environment:
+      SILVER_CHECKPOINT_PATH: "/opt/scadaponics/checkpoints/silver"
+      STREAM_FROM_TIMESTAMP_MS: "1795704672432"
+    depends_on:
+      - spark-master
+      - spark-worker
+      - hive-metastore
+      - minio
+    volumes:
+      - ../services/spark/silver:/opt/scadaponics/app:ro
+      - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - silver-checkpoints:/opt/scadaponics/checkpoints
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - --deploy-mode
+      - client
+      - --conf
+      - spark.cores.max=1
+      - --conf
+      - spark.driver.host=spark-silver
+      - --conf
+      - spark.driver.bindAddress=0.0.0.0
+      - --conf
+      - spark.driver.port=7080
+      - --conf
+      - spark.blockManager.port=7081
+      - /opt/scadaponics/app/bronze_to_silver.py
+    restart: unless-stopped
+
+
+  spark-gold:
+    image: scadaponics-spark:3.5.7
+    hostname: spark-gold
+    environment:
+      GOLD_LOOKBACK_HOURS: "48"
+    depends_on:
+      - spark-master
+      - spark-worker
+      - hive-metastore
+      - minio
+    volumes:
+      - ../services/spark/gold:/opt/scadaponics/app:ro
+      - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+    command:
+      - /bin/bash
+      - -c
+      - |
+        while true; do
+          echo "Starting Gold batch execution"
+
+          /opt/spark/bin/spark-submit \
+            --master spark://spark-master:7077 \
+            --deploy-mode client \
+            --conf spark.cores.max=1 \
+            --conf spark.driver.host=spark-gold \
+            --conf spark.driver.bindAddress=0.0.0.0 \
+            --conf spark.driver.port=7082 \
+            --conf spark.blockManager.port=7083 \
+            /opt/scadaponics/app/silver_to_gold.py
+
+          status=$$?
+
+          if [ "$$status" -eq 0 ]; then
+            echo "Gold batch completed successfully"
+          else
+            echo "Gold batch failed with exit code $$status"
+          fi
+
+          echo "Next Gold execution in 15 minutes"
+          sleep 900
+        done
+    restart: unless-stopped
+
+
 volumes:
   kafka-data:
   minio-data:
   hive-metastore-db-data:
   spark-checkpoints:
+  silver-checkpoints:
